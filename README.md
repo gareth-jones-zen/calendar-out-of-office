@@ -38,7 +38,12 @@ Windows (x64) only; nothing else is needed.
 **Permissions** (Microsoft's "Graph Command Line Tools" app; `sign-in` asks for them): Calendars.ReadWrite and
 MailboxSettings.Read to read; **MailboxSettings.ReadWrite to schedule a reply**, and Presence.ReadWrite only for the
 optional Teams status message. Your organisation may need to approve MailboxSettings.ReadWrite; until then `plan`,
-`show` and `run` in ask mode work, and `plan` says a write isn't possible yet.
+`show` and `run` in ask mode work, and `plan` says a write isn't possible yet. **What's missing is said by kind**
+(`plan`, `apply`, a failed status message, and `sign-in`, which ends with a line for each of the two optional
+permissions): **not consented** (run `calendar-out-of-office sign-in` and accept the prompt), **needs an admin's
+approval** (an admin-only permission, or one users here can't consent to: the line says to ask IT, naming the
+permission and the app with its id), **the sign-in has expired**, or **refused by Graph** with the permission held.
+A refusal at `sign-in` ("Approval required") no longer fails the sign-in; its summary line says what's missing.
 
 ### Upgrading from out-of-office (0.1.x)
 

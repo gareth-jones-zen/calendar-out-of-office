@@ -62,6 +62,8 @@ public sealed class RunnerTests : IDisposable
         w.Office.Writable = false;
         Assert.Equal(2, w.Cli("apply", "leave-2027-03-10", "--yes"));
         Assert.Contains("MailboxSettings.ReadWrite", w.Err.ToString());
+        Assert.Contains("Scheduling a reply needs MailboxSettings.ReadWrite: MailboxSettings.ReadWrite not consented (it may need an admin): run `calendar-out-of-office sign-in` at a console",
+            w.Err.ToString());
         Assert.Empty(w.Office.Writes);
         Assert.Null(w.State["writing"]);
     }
@@ -299,5 +301,21 @@ public sealed class RunnerTests : IDisposable
         off.Office.Leave("2027-03-10", "2027-03-12");
         off.Cli("run");
         Assert.Empty(off.Items);
+    }
+
+    [Fact]
+    public void Sign_in_lists_the_optional_permissions()
+    {
+        var output = new StringWriter();
+        var host = w.Host;
+        var code = OutOfOffice.Cli.Run(["--config", w.ConfigPath, "sign-in"], new CliHost
+        {
+            Out = output, Err = new StringWriter(), Now = host.Now, Env = host.Env, Lock = false,
+            SignIn = _ => { },
+            Permissions = _ => ["  MailboxSettings.ReadWrite (scheduling the automatic reply): granted"],
+        });
+        Assert.Equal(0, code);
+        Assert.Equal("Signed in. The optional permissions:\n  MailboxSettings.ReadWrite (scheduling the automatic reply): granted\n",
+            output.ToString().ReplaceLineEndings("\n"));
     }
 }

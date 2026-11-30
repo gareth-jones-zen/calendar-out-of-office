@@ -512,9 +512,8 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
                 : $"\nNothing written. `calendar-out-of-office apply {p.Id} --external-audience {audience} --yes` schedules it.");
             return 0;
         }
-        if (!office.CanWrite())
-            throw new SignInNeededException("Scheduling a reply needs the MailboxSettings.ReadWrite permission, which this sign-in doesn't have yet. "
-                                            + "Run `calendar-out-of-office sign-in` at a console (your organisation may need to approve it first).");
+        if (office.WriteProblem() is { } cant)
+            throw new SignInNeededException($"Scheduling a reply needs MailboxSettings.ReadWrite: {cant.Message}", cant);
         // The choice is kept before the write, so a write whose answer is lost (settled by reading back later) is
         // compared with the audience it was written with, never the settings'.
         if (a.Chosen)

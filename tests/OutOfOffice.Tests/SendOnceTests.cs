@@ -219,4 +219,46 @@ public sealed class SendOnceTests : IDisposable
         new GraphOffice(Client(), w.Config.TimeZone).StatusMessage("At Example Expo", new DateTime(2027, 3, 12, 17, 0, 0, DateTimeKind.Utc));
         Assert.Equal(2, mailbox.Count("POST /v1.0/users/me-id/presence/setStatusMessage"));
     }
+
+    /// <summary>A client whose sign-in refuses these scopes as Microsoft refuses an unconsented one (0.7.1); the rules
+    /// say Presence.ReadWrite needs an admin here.</summary>
+    private GraphClient Refusing(params string[] refused) =>
+        new(new GraphClientOptions
+            {
+                Log = _ => { },
+                ConsentRules = new ConsentRules
+                {
+                    Types = new Dictionary<string, string> { ["Presence.ReadWrite"] = "User", ["MailboxSettings.ReadWrite"] = "User" },
+                    UserConsentPolicies = ["ManagePermissionGrantsForSelf.microsoft-user-default-low"],
+                    LowRisk = new HashSet<string> { "User.Read" },
+                },
+            }, mailbox,
+            token: (scopes, _) => scopes.Any(refused.Contains)
+                ? Task.FromException<string>(new SignInNeededException("not consented",
+                    PermissionProblems.NotConsented([], "AADSTS65001", new PermissionContext("x"), mayNeedAdmin: true)))
+                : Task.FromResult("token"),
+            delay: (_, _) => Task.CompletedTask);
+
+    [Fact]
+    public void The_teams_status_message_without_its_permission_says_which_kind_and_the_fix()
+    {
+        var error = Assert.Throws<SignInNeededException>(() => new GraphOffice(Refusing("Presence.ReadWrite"), w.Config.TimeZone)
+            .StatusMessage("At Example Expo", new DateTime(2027, 3, 12, 17, 0, 0, DateTimeKind.Utc)));
+        Assert.StartsWith("The Teams status message wasn't set: Presence.ReadWrite needs an admin's approval (AADSTS65001): ask IT to approve Presence.ReadWrite",
+            error.Message);
+        Assert.Equal(PermissionProblemKind.NeedsAdmin, error.Problem!.Kind);
+        Assert.Contains("It's for calendar-out-of-office (the Teams status message)", error.Problem.ItRequest);
+        Assert.Equal(0, mailbox.Count("POST /v1.0/users/me-id/presence/setStatusMessage"));
+    }
+
+    [Fact]
+    public void A_write_without_its_permission_says_which_kind_and_the_fix()
+    {
+        var office = new GraphOffice(Refusing("MailboxSettings.ReadWrite"), w.Config.TimeZone);
+        Assert.False(office.CanWrite());
+        var why = office.WriteProblem()!;
+        Assert.Equal(PermissionProblemKind.NeedsAdmin, why.Kind);
+        Assert.Equal(["MailboxSettings.ReadWrite"], why.Permissions);
+        Assert.Null(new GraphOffice(Client(), w.Config.TimeZone).WriteProblem());
+    }
 }

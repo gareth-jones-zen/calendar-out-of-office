@@ -18,10 +18,23 @@ public sealed class CliHost
     {
         var graph = GraphOffice.Client(config);
         graph.TokenAsync(GraphOffice.CalendarScopes, true).GetAwaiter().GetResult();
-        graph.TokenAsync(GraphOffice.WriteScopes, true).GetAwaiter().GetResult();
-        if (config.TeamsStatusMessage)
-            graph.TokenAsync(GraphOffice.PresenceScopes, true).GetAwaiter().GetResult();
+        // The optional ones are each asked for, and a refusal ("Approval required") doesn't fail the sign-in: the
+        // summary after it says which kind of problem it is and the fix (0.7.1).
+        string[][] optional = config.TeamsStatusMessage ? [GraphOffice.WriteScopes, GraphOffice.PresenceScopes] : [GraphOffice.WriteScopes];
+        foreach (var scopes in optional)
+        {
+            try
+            {
+                graph.TokenAsync(scopes, true).GetAwaiter().GetResult();
+            }
+            catch (SignInNeededException)
+            {
+            }
+        }
     };
+
+    /// <summary>After a sign-in, a line for each optional permission: granted, or what's missing and the fix (0.7.1).</summary>
+    public Func<Config, IReadOnlyList<string>> Permissions { get; init; } = config => GraphOffice.Permissions(GraphOffice.Client(config), config);
     public Action<string, IEnumerable<string>> Notify { get; init; } = Toast.Notify;
     public Func<ITask> Task { get; init; } = () => new ScheduledTask(Cli.TaskName,
         "Schedules your Outlook automatic replies from your calendar's leave and conferences (calendar-out-of-office run).");
@@ -110,7 +123,9 @@ public static class Cli
             {
                 case "sign-in":
                     host.SignIn(config);
-                    host.Out.WriteLine("Signed in.");
+                    host.Out.WriteLine("Signed in. The optional permissions:");
+                    foreach (var line in host.Permissions(config))
+                        host.Out.WriteLine(line);
                     return 0;
                 case "autostart":
                     return Autostart(config, options.Args[0], host);
@@ -178,9 +193,9 @@ public static class Cli
         host.Out.WriteLine("");
         foreach (var line in runner.Run(state, dryRun: true))
             host.Out.WriteLine(line);
-        host.Out.WriteLine(office.CanWrite()
-            ? "Writing is possible (MailboxSettings.ReadWrite is in the sign-in)."
-            : "A write would need MailboxSettings.ReadWrite, which the sign-in doesn't have yet (`calendar-out-of-office sign-in`; your organisation may need to approve it).");
+        host.Out.WriteLine(office.WriteProblem() is { } cant
+            ? $"A write would need MailboxSettings.ReadWrite: {cant.Message}."
+            : "Writing is possible (MailboxSettings.ReadWrite is in the sign-in).");
         return 0;
     }
 

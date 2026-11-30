@@ -37,6 +37,11 @@ public interface IOffice
     /// <summary>Whether a write can be made without a sign-in: the write permission is in the cached sign-in.</summary>
     bool CanWrite();
 
+    /// <summary>Why a write can't be made, and the fix (0.7.1): MailboxSettings.ReadWrite not consented, needing an
+    /// admin, or the sign-in expired. Null when it can.</summary>
+    PermissionProblem? WriteProblem() => CanWrite() ? null
+        : PermissionProblems.NotConsented(GraphOffice.WriteScopes, null, GraphOffice.WriteContext, mayNeedAdmin: true);
+
     /// <summary>A Teams status message until the given time (Presence.ReadWrite), or null to clear it.</summary>
     void StatusMessage(string? text, DateTime? untilUtc);
 }
@@ -51,6 +56,25 @@ public sealed class GraphOffice(GraphClient graph, TimeZoneInfo zone) : IOffice
     public static readonly string[] ReadScopes = ["MailboxSettings.Read"];
     public static readonly string[] WriteScopes = ["MailboxSettings.ReadWrite"];
     public static readonly string[] PresenceScopes = ["Presence.ReadWrite"];
+
+    /// <summary>What each optional permission is for, for a message that says which kind of problem it is and the fix
+    /// (background-tools-lib's PermissionProblems, 0.7.1).</summary>
+    public static PermissionContext WriteContext { get; } = new(Cli.Prog) { Feature = "scheduling the automatic reply" };
+
+    public static PermissionContext PresenceContext { get; } = new(Cli.Prog) { Feature = "the Teams status message" };
+
+    /// <summary>Each optional permission, held or not, with the fix where it isn't: for `sign-in`'s summary.</summary>
+    public static IReadOnlyList<string> Permissions(GraphClient graph, Config config)
+    {
+        var lines = new List<string>();
+        foreach (var (scopes, context, used) in new[] { (WriteScopes, WriteContext, true), (PresenceScopes, PresenceContext, config.TeamsStatusMessage) })
+        {
+            var why = graph.ExplainMissing(scopes, context);
+            lines.Add($"  {string.Join(", ", scopes)} ({context.Feature}{(used ? "" : ", not used: teams_status_message is off")}): "
+                      + (why is null ? "granted" : why.Message));
+        }
+        return lines;
+    }
 
     private const string Select = "subject,start,end,isAllDay,showAs,categories,isOrganizer,attendees,isCancelled,responseStatus";
 
@@ -109,6 +133,19 @@ public sealed class GraphOffice(GraphClient graph, TimeZoneInfo zone) : IOffice
         }
     }
 
+    public PermissionProblem? WriteProblem()
+    {
+        try
+        {
+            graph.TokenAsync(WriteScopes, interactive: false).GetAwaiter().GetResult();
+            return null;
+        }
+        catch (SignInNeededException error)
+        {
+            return graph.Explain(error, WriteScopes, WriteContext);
+        }
+    }
+
     public void StatusMessage(string? text, DateTime? untilUtc)
     {
         var me = graph.GetAsync("/me?$select=id", ["User.Read"]).GetAwaiter().GetResult();
@@ -116,9 +153,21 @@ public sealed class GraphOffice(GraphClient graph, TimeZoneInfo zone) : IOffice
         var message = new JsonObject { ["message"] = new JsonObject { ["content"] = text ?? "", ["contentType"] = "text" } };
         if (text is not null && untilUtc is { } until)
             message["expiryDateTime"] = Stamp(until);
-        // Retried as a read: setting the same status message again notifies nobody and leaves the same message.
-        graph.RequestAsync($"/users/{Uri.EscapeDataString(id)}/presence/setStatusMessage", HttpMethod.Post,
-            new JsonObject { ["statusMessage"] = message }, PresenceScopes, policy: GraphRetryPolicy.Read).GetAwaiter().GetResult();
+        try
+        {
+            // Retried as a read: setting the same status message again notifies nobody and leaves the same message.
+            graph.RequestAsync($"/users/{Uri.EscapeDataString(id)}/presence/setStatusMessage", HttpMethod.Post,
+                new JsonObject { ["statusMessage"] = message }, PresenceScopes, policy: GraphRetryPolicy.Read).GetAwaiter().GetResult();
+        }
+        catch (Exception error) when (error is SignInNeededException or GraphRequestException { Status: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden })
+        {
+            // Which kind, and the fix (0.7.1): Presence.ReadWrite not consented or needing an admin, or refused.
+            if (graph.Explain(error, PresenceScopes, PresenceContext, "setStatusMessage") is not { } why)
+                throw;
+            if (why.Kind == PermissionProblemKind.RefusedByGraph)
+                throw new InvalidOperationException($"The Teams status message wasn't set: {why.Message}", error);
+            throw new SignInNeededException($"The Teams status message wasn't set: {why.Message}", why, error);
+        }
     }
 
     private static JsonObject Stamp(DateTime utc) => new()
