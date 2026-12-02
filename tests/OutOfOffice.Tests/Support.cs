@@ -22,7 +22,10 @@ internal sealed class FakeOffice : IOffice
 
     public List<(string? Text, DateTime? Until)> Statuses { get; } = [];
 
-    public IReadOnlyList<CalEvent> Events(DateOnly first, DateOnly last) =>
+    /// <summary>Reading the calendar throws this until it's cleared.</summary>
+    public Exception? EventsFail { get; set; }
+
+    public IReadOnlyList<CalEvent> Events(DateOnly first, DateOnly last) => EventsFail is { } fail ? throw fail :
         Items.Where(e => e.End > first.ToDateTime(TimeOnly.MinValue) && e.Start < last.AddDays(1).ToDateTime(TimeOnly.MinValue)).ToList();
 
     public Setting Read() => Current;
@@ -106,8 +109,12 @@ internal sealed class World : IDisposable
 
     public Config Config => Config.Load(ConfigPath);
 
+    /// <summary>How a run retries just after a wake; off unless a test is about it.</summary>
+    public WinBackground.SettleOptions Settle { get; set; } = SettleTests.Off;
+
     public CliHost Host => new()
     {
+        Settle = Settle,
         Out = Out,
         Err = Err,
         Now = () => Now,

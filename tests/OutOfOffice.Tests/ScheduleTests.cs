@@ -29,7 +29,7 @@ public sealed class ScheduleTests
         var errors = new StringWriter { NewLine = "\n" };
         var code = Cli.Run(["--config", w.ConfigPath, .. args], new CliHost
         {
-            Out = output, Err = errors, Now = () => w.Now, Office = _ => w.Office, Notify = (_, _) => { }, Lock = false,
+            Out = output, Err = errors, Now = () => w.Now, Office = _ => w.Office, Notify = (_, _) => { }, Lock = false, Settle = SettleTests.Off,
             Env = name => name == "LOCALAPPDATA" ? w.Dir : null, Task = () => task, ProgramDir = w.Dir,
         });
         return (code, output.ToString(), errors.ToString());

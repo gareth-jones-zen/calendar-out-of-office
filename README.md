@@ -158,6 +158,14 @@ status message is retried like a read, because setting the same message again no
 (the third in a row, or at once for a sign-in). Success is silent. Review items go to the queue named in `[review]`
 (see [background-tools-lib](https://github.com/gareth-jones-zen/background-tools-lib)'s ReviewQueue).
 
+**Just after a wake or logon (0.8.0), a network or sign-in failure is tried again quietly** (background-tools-lib's
+Settle): after 15 seconds, then every 30, until it works or `settle_minutes` (default 5) have passed. Each try reads the
+state afresh, so a write whose answer was lost is read back, never resent. Each held try is one log line
+(`settle: held, not notified: ...`); only a failure still there after the window counts, and its log line and
+notification add when it started ("also failing since 08:44, just after waking"). At any other time a failure counts at
+once, as before. The state file is replaced with a retry if another program has it open for a moment, and a replace
+that still fails names the file.
+
 **The state file** holds fingerprints and times of what was written, which messages were approved, and the audience
 chosen for a period (the value and the period's first and last days, dropped once it's over): never the messages.
 
@@ -196,6 +204,7 @@ working_days = ["mon", "tue", "wed", "thu", "fri"]
 date_format = "dddd d MMMM"
 max_days = 30                   # weekdays away; longer is refused as implausible
 notify = true
+settle_minutes = 5              # optional (0.8.0; top level, usually from the base file): how long after a wake or logon a failure is retried quietly; 0 to 60, 0 off
 notify_working_days = 5         # ask mode: a notification when a period to approve starts this soon
 
 [schedule]                      # when the task runs: background-tools-lib's shared keys (its README, "[schedule]")

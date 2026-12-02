@@ -113,6 +113,7 @@ public sealed class SendOnceTests : IDisposable
             Office = config => new GraphOffice(Client(), config.TimeZone),
             Notify = (title, lines) => w.Notified.Add(title + ": " + string.Join(" | ", lines)),
             Lock = false,
+            Settle = SettleTests.Off,
             Env = name => name == "LOCALAPPDATA" ? w.Dir : null,
         });
     }

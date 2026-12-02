@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using M365Graph;
 using ReviewQueue;
+using WinBackground;
 
 namespace OutOfOffice;
 
@@ -58,10 +59,8 @@ public static class State
 
     public static void Save(string path, JsonObject state)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temp = path + ".tmp";
-        File.WriteAllText(temp, state.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-        File.Move(temp, path, true);
+        AtomicFile.Write(path, System.Text.Encoding.UTF8.GetBytes(state.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })),
+            "calendar-out-of-office's record of replies it wrote");
     }
 
     public static JsonObject Table(JsonObject state, string key) =>

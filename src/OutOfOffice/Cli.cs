@@ -40,6 +40,8 @@ public sealed class CliHost
         "Schedules your Outlook automatic replies from your calendar's leave and conferences (calendar-out-of-office run).");
     public string ProgramDir { get; init; } = AppContext.BaseDirectory;
     public bool Lock { get; init; } = true;
+    /// <summary>How a run retries just after a wake or logon (background-tools-lib's Settle); the machine's own by default.</summary>
+    public SettleOptions Settle { get; init; } = new() { What = "run" };
 }
 
 /// <summary>calendar-out-of-office: your Outlook automatic replies scheduled from your calendar. Exit codes: 0 done; 1 failed;
@@ -130,19 +132,31 @@ public static class Cli
                 case "autostart":
                     return Autostart(config, options.Args[0], host);
             }
-            using var held = host.Lock ? Locks.Exclusive("calendar-out-of-office-" + Locks.Key(config.Path), 300) : null;
-            var office = host.Office(config);
-            var runner = new Runner(config, office, host);
-            var state = State.Load(config.StateFile);
-            var code = options.Command switch
+            var loaded = config;
+            int Work()
             {
-                "plan" => Plan(config, runner, office, state, host),
-                "show" => Show(config, runner, office, state, host),
-                "apply" => runner.Apply(state, options.Args[0], options.Yes, options.Audience),
-                "audience" => runner.SetAudience(state, options.Args[0], options.Args[1]),
-                "clear" => runner.Clear(state, options.Yes, options.Force),
-                _ => RunOnce(config, runner, state, host, options.DryRun),
-            };
+                // The lock is taken, and the state read, inside: the lock is free while Settle waits between tries,
+                // and each try starts from what the last one saved.
+                using var held = host.Lock ? Locks.Exclusive("calendar-out-of-office-" + Locks.Key(loaded.Path), 300) : null;
+                var office = host.Office(loaded);
+                var runner = new Runner(loaded, office, host);
+                var state = State.Load(loaded.StateFile);
+                return options.Command switch
+                {
+                    "plan" => Plan(loaded, runner, office, state, host),
+                    "show" => Show(loaded, runner, office, state, host),
+                    "apply" => runner.Apply(state, options.Args[0], options.Yes, options.Audience),
+                    "audience" => runner.SetAudience(state, options.Args[0], options.Args[1]),
+                    "clear" => runner.Clear(state, options.Yes, options.Force),
+                    _ => RunOnce(loaded, runner, state, host, options.DryRun),
+                };
+            }
+            // A run just after a wake or logon that fails on the network or the sign-in is tried again quietly (after
+            // 15 s, then every 30 s) until settle_minutes have passed, and only then counted as a failure. A write whose
+            // answer was lost is never transient, so it is never resent.
+            var code = options.Command == "run" && !options.DryRun
+                ? Settle.Run(Work, Logger.Create(config.LogFile, null, clock: host.Now), host.Settle)
+                : Work();
             if (options.Command == "run" && !options.DryRun)
                 ForgetFailure(config);
             return code;
@@ -239,14 +253,14 @@ public static class Cli
     {
         try
         {
-            Logger.Create(config.LogFile, null, clock: host.Now)($"run failed: {error.GetType().Name}: {error.Message}");
+            Logger.Create(config.LogFile, null, clock: host.Now)($"run failed: {FailureText.Line(error)}{Settle.Note(error)}");
             var state = State.Load(config.StateFile);
             var failures = (state["failures"]?.GetValue<int>() ?? 0) + 1;
             state["failures"] = failures;
             if (state["failure_notified"] is null && (failures >= 3 || error is SignInNeededException))
             {
                 if (config.Notify)
-                    host.Notify("calendar-out-of-office couldn't run", [error.Message, $"Log: {config.LogFile}"]);
+                    host.Notify("calendar-out-of-office couldn't run", [error.Message + Settle.Note(error), $"Log: {config.LogFile}"]);
                 state["failure_notified"] = State.Stamp(host.Now());
             }
             State.Save(config.StateFile, state);
