@@ -159,7 +159,7 @@ status message is retried like a read, because setting the same message again no
 (see [background-tools-lib](https://github.com/gareth-jones-zen/background-tools-lib)'s ReviewQueue).
 
 **Just after a wake or logon (0.8.0), a network or sign-in failure is tried again quietly** (background-tools-lib's
-Settle): after 15 seconds, then every 30, until it works or `settle_minutes` (default 5) have passed. Each try reads the
+Settle): after 15 seconds, then every 30, until it works or `settle_minutes` (default 5) have passed, and never later than three minutes into the run, so the last try and its notification finish inside the task's five-minute limit. Each try reads the
 state afresh, so a write whose answer was lost is read back, never resent. Each held try is one log line
 (`settle: held, not notified: ...`); only a failure still there after the window counts, and its log line and
 notification add when it started ("also failing since 08:44, just after waking"). At any other time a failure counts at

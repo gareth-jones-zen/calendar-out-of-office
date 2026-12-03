@@ -30,23 +30,37 @@ public sealed class SettleTests : IDisposable
 
     private string Log => File.Exists(Path.Combine(w.Dir, "ooo.log")) ? File.ReadAllText(Path.Combine(w.Dir, "ooo.log")) : "";
 
-    private int Run(DateTime? wokeUtc = null, int clearAfter = int.MaxValue)
+    private int Run(DateTime? wokeUtc = null, int clearAfter = int.MaxValue, bool taskLimit = false)
     {
         var woke = wokeUtc ?? utc.AddMinutes(-1);
-        w.Settle = new SettleOptions
+        var elapsed = TimeSpan.Zero;
+        var settling = new Settling(new FakeWakes(() => woke), () => utc, TimeSpan.Zero);
+        Task Delay(TimeSpan wait, CancellationToken _)
         {
-            What = "run",
-            Settling = new Settling(new FakeWakes(() => woke), () => utc, TimeSpan.Zero),
-            Delay = (wait, _) =>
-            {
-                waits.Add(wait);
-                utc += wait;
-                if (waits.Count >= clearAfter)
-                    w.Office.EventsFail = null;
-                return Task.CompletedTask;
-            },
-        };
+            waits.Add(wait);
+            utc += wait;
+            elapsed += wait;
+            if (waits.Count >= clearAfter)
+                w.Office.EventsFail = null;
+            return Task.CompletedTask;
+        }
+        w.Settle = taskLimit
+            ? OutOfOffice.Cli.RunSettle(OutOfOffice.Cli.TaskTimeLimit, () => elapsed, settling, Delay)
+            : new SettleOptions { What = "run", Settling = settling, Delay = Delay };
         return w.Cli("run");
+    }
+
+    [Fact]
+    public void Retries_stop_in_time_for_the_last_try_to_finish_inside_the_tasks_time_limit()
+    {
+        // The task stops a run after 5 minutes: nothing is held once 3 minutes (less the next wait) have gone.
+        w.Dispose();
+        w = new World(settings: "settle_minutes = 10\n" + World.Base);
+        w.Office.EventsFail = new SignInNeededException("No cached sign-in.");
+        Assert.Equal(2, Run(taskLimit: true));
+        Assert.Equal([15, 30, 30, 30, 30, 30], waits.Select(x => (int)x.TotalSeconds));
+        Assert.Contains("run failed: SignInNeededException: No cached sign-in. (also failing since", Log);
+        Assert.Single(w.Notified);
     }
 
     [Fact]
