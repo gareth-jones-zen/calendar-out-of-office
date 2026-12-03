@@ -179,7 +179,7 @@ chosen for a period (the value and the period's first and last days, dropped onc
 | `audience <id> none\|contactsOnly\|all\|default` | Choose who outside gets a period's reply ahead of time, or go back to the settings. Local only; for a reply already written, says so and prints the `apply` command that would rewrite it |
 | `clear [--yes] [--force]` | Turn off the reply it wrote; `--force` turns off one it didn't |
 | `run [--dry-run]` | What the scheduled task does |
-| `autostart on\|off\|restart\|status` | The scheduled task, from `[schedule]` (every 15 minutes, at logon, and a minute after unlocking, by default); `status` says when the settings have changed since it was registered |
+| `autostart on\|off\|restart\|status` | The scheduled task, from `[schedule]` (every 15 minutes, at logon, and a minute after unlocking, by default); `status` says when the settings have changed since it was registered; a change Task Scheduler refuses, or another copy's task, is one line and exit 1 (0.8.2), with "Run `autostart on` again in a minute." where trying again may help |
 | `sign-in` | Sign in, asking for the permissions it needs |
 | `config` | Create the settings file if it's missing, and say where it is |
 
