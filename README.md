@@ -164,7 +164,11 @@ state afresh, so a write whose answer was lost is read back, never resent. Each 
 (`settle: held, not notified: ...`); only a failure still there after the window counts, and its log line and
 notification add when it started ("also failing since 08:44, just after waking"). At any other time a failure counts at
 once, as before. Graph throttling (a 429, or a 503 with a `Retry-After`) is held the same way (0.8.3): every tool runs
-at once on a wake, and Graph's own tries now wait at most a minute for its `Retry-After`. The state file is replaced with a retry if another program has it open for a moment, and a replace
+at once on a wake, and Graph's own tries now wait at most a minute for its `Retry-After`. From 0.8.4 at most three
+Outlook requests are in flight at once across all the tools (background-tools-lib's cap; Exchange allows about four
+per app per mailbox): the calendar view and the automatic-replies settings (`mailboxSettings`) wait for a slot, held
+for the call alone (a wait over 5 seconds is logged; after 2 minutes the call goes ahead anyway); the Teams status
+message isn't capped. The state file is replaced with a retry if another program has it open for a moment, and a replace
 that still fails names the file.
 
 **The state file** holds fingerprints and times of what was written, which messages were approved, and the audience
