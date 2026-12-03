@@ -78,6 +78,24 @@ public sealed class SettleTests : IDisposable
     }
 
     [Fact]
+    public void Graph_throttling_just_after_waking_is_held_and_the_run_goes_through()
+    {
+        // 0.8.3 (background-tools-lib e359e59): a 429 on the calendar read, as on a wake when every tool runs at once,
+        // is held like the network; through the task limit's Settle options, as a scheduled run has them.
+        w.Office.Leave("2027-03-10", "2027-03-12");
+        w.Office.EventsFail = new GraphRequestException(System.Net.HttpStatusCode.TooManyRequests, "GET", "/me/calendarView",
+            """{"error":{"code":"TooManyRequests","message":"ApplicationThrottled"}}""", TimeSpan.FromSeconds(10));
+        Assert.Equal(0, Run(clearAfter: 2, taskLimit: true));
+        Assert.Equal([TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30)], waits);
+        Assert.Contains("settle: held, not notified: run failed", Log);
+        Assert.Contains("(throttled: ", Log);
+        Assert.Contains("settle: run worked on try 3", Log);
+        Assert.DoesNotContain("run failed:", Log);
+        Assert.Empty(w.Notified);
+        Assert.Contains(w.Items, i => i["type"]?.ToString() == "proposed");
+    }
+
+    [Fact]
     public void A_sign_in_still_failing_after_the_window_is_notified_once_with_when_it_started()
     {
         w.Office.EventsFail = new SignInNeededException("No cached sign-in.");
