@@ -179,8 +179,12 @@ at once on a wake, and Graph's own tries now wait at most a minute for its `Retr
 Outlook requests are in flight at once across all the tools (background-tools-lib's cap; Exchange allows about four
 per app per mailbox): the calendar view and the automatic-replies settings (`mailboxSettings`) wait for a slot, held
 for the call alone (a wait over 5 seconds is logged; after 2 minutes the call goes ahead anyway); the Teams status
-message isn't capped. The state file is replaced with a retry if another program has it open for a moment, and a replace
-that still fails names the file.
+message isn't capped. **A run that sleeps partway through its retries isn't failed for it (0.9.1):** the three minutes
+are time awake, as Task Scheduler's limit is (background-tools-lib's `SettleOptions.ForRun` and `AwakeClock`), and a
+failure after a wake during the retries is settled from that wake (`settle: the machine slept during the retries and
+woke at 19:30:41; settling run again from then`); before, a run that slept 85 minutes in a 15-second wait was taken for
+one about to be stopped, and a passing "no such host" on waking was notified. The state file is replaced with a retry if
+another program has it open for a moment, and a replace that still fails names the file.
 
 **The state file** holds fingerprints and times of what was written, which messages were approved, and the audience
 chosen for a period (the value and the period's first and last days, dropped once it's over): never the messages.

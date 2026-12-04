@@ -101,25 +101,13 @@ public static class Cli
     /// <summary>Settle's options for a run: no try is held once the run has gone on for two minutes less than the task's
     /// time limit (less the next wait), so the last try, and its notification, finish before Task Scheduler stops the run.
     /// Without it a failure that lasts the whole settling window (an expired sign-in at logon) could be stopped
-    /// mid-run and never notified.</summary>
+    /// mid-run and never notified. The run's time is its time awake, as Task Scheduler's limit is (0.9.1,
+    /// background-tools-lib's SettleOptions.ForRun and AwakeClock): on 3 Dec 2026 a run slept 85 minutes in the
+    /// middle of its retries, a Stopwatch counted them, and a passing "no such host" on waking was notified.</summary>
+    /// <param name="elapsed">The run's time awake so far; an AwakeClock started now when null (tests give their own).</param>
     public static SettleOptions RunSettle(TimeSpan taskLimit, Func<TimeSpan>? elapsed = null, Settling? settling = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
-    {
-        if (elapsed is null)
-        {
-            var started = System.Diagnostics.Stopwatch.StartNew();
-            elapsed = () => started.Elapsed;
-        }
-        var budget = taskLimit - TimeSpan.FromMinutes(2);
-        var options = new SettleOptions();
-        return new SettleOptions
-        {
-            What = "run",
-            Settling = settling,
-            Delay = delay,
-            Classify = error => elapsed() + options.RetryEvery <= budget ? Transient.Kind(error) : TransientKind.None,
-        };
-    }
+        Func<TimeSpan, CancellationToken, Task>? delay = null) =>
+        SettleOptions.ForRun(taskLimit, "run", elapsed, settling, delay);
 
     public static int Run(IReadOnlyList<string> argv, CliHost? host = null)
     {
