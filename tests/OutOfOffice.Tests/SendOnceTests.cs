@@ -1,5 +1,4 @@
 using System.Net;
-using System.Text;
 using System.Text.Json.Nodes;
 using M365Graph;
 
@@ -12,7 +11,7 @@ namespace OutOfOffice.Tests;
 public sealed class SendOnceTests : IDisposable
 {
     private readonly World w = new();
-    private readonly Mailbox mailbox = new();
+    private readonly GraphMailbox mailbox = new();
     private StringWriter output = new(), errors = new();
 
     public SendOnceTests()
@@ -28,78 +27,7 @@ public sealed class SendOnceTests : IDisposable
 
     public void Dispose() => w.Dispose();
 
-    /// <summary>The mailbox's automatic-reply setting and calendar as Graph serves them, and every request made.</summary>
-    private sealed class Mailbox : HttpMessageHandler
-    {
-        public JsonObject Setting { get; set; } = new()
-        {
-            ["status"] = "disabled", ["externalAudience"] = "none", ["internalReplyMessage"] = "", ["externalReplyMessage"] = "",
-        };
-        public JsonArray Events { get; } = [];
-        public List<string> Requests { get; } = [];
-
-        /// <summary>Whether a PATCH changes the setting (before its answer goes wrong, if it does).</summary>
-        public bool Applies { get; set; } = true;
-        public HttpStatusCode? WriteStatus { get; set; }
-        public Exception? WriteThrows { get; set; }
-
-        /// <summary>What the mailbox holds after a PATCH instead (someone else's change in between).</summary>
-        public JsonObject? Instead { get; set; }
-
-        public JsonObject? LastPatch { get; private set; }
-        public int ReadFailures { get; set; }
-        public bool ReadsFailAfterWrite { get; set; }
-        public int StatusFailures { get; set; }
-
-        public void Land()
-        {
-            foreach (var (key, value) in LastPatch!)
-                Setting[key] = value?.DeepClone();
-        }
-
-        public int Count(string request) => Requests.Count(r => r == request);
-
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
-        {
-            var path = request.RequestUri!.AbsolutePath;
-            Requests.Add($"{request.Method} {path}");
-            if (request.Method == HttpMethod.Get && path.EndsWith("/me/calendarView", StringComparison.Ordinal))
-                return Json(new JsonObject { ["value"] = Events.DeepClone() });
-            if (request.Method == HttpMethod.Get && path.EndsWith("/automaticRepliesSetting", StringComparison.Ordinal))
-            {
-                if (ReadFailures > 0 || (ReadsFailAfterWrite && LastPatch is not null))
-                {
-                    ReadFailures--;
-                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
-                }
-                return Json((JsonObject)Setting.DeepClone());
-            }
-            if (request.Method == HttpMethod.Get && path.EndsWith("/me", StringComparison.Ordinal))
-                return Json(new JsonObject { ["id"] = "me-id" });
-            if (request.Method == HttpMethod.Patch && path.EndsWith("/me/mailboxSettings", StringComparison.Ordinal))
-            {
-                var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancel))!["automaticRepliesSetting"]!.AsObject();
-                LastPatch = (JsonObject)body.DeepClone();
-                if (Instead is not null)
-                    Setting = (JsonObject)Instead.DeepClone();
-                else if (Applies)
-                    Land();
-                if (WriteThrows is { } error)
-                    throw error;
-                return WriteStatus is { } status ? new HttpResponseMessage(status) { Content = new StringContent("{\"error\":{\"code\":\"busy\"}}") } : Json([]);
-            }
-            if (request.Method == HttpMethod.Post && path.EndsWith("/presence/setStatusMessage", StringComparison.Ordinal))
-                return StatusFailures-- > 0 ? new HttpResponseMessage(HttpStatusCode.BadGateway) { Content = new StringContent("{}") }
-                    : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("") };
-            return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
-        }
-
-        private static HttpResponseMessage Json(JsonObject body) =>
-            new(HttpStatusCode.OK) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
-    }
-
-    private GraphClient Client() =>
-        new(new GraphClientOptions { Log = _ => { } }, mailbox, token: (_, _) => Task.FromResult("token"), delay: (_, _) => Task.CompletedTask);
+    private GraphClient Client() => mailbox.Client();
 
     private int Cli(params string[] args)
     {

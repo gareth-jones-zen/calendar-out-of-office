@@ -154,6 +154,17 @@ calendar-out-of-office audience leave-2027-03-10 default    # back to the settin
 once**, because a reply answers people: only a throttle (429) or a request that never connected is sent again. The Teams
 status message is retried like a read, because setting the same message again notifies nobody.
 
+**What it reads (0.9.0):** a run, `plan`, `apply` and `audience` read the calendar once (five weeks back to
+`days_ahead` + `max_days` + 14 days on, a few pages of 250 events) and the automatic-reply setting once (again only to
+read back a write). `plan` works out what a run would do from that same read (before 0.9.0 it read everything twice).
+`show` and `clear` read only the setting and the state, never the calendar: whose the reply is needs nothing else.
+
+**The done line (0.9.0):** each scheduled run that read the mailbox logs one line, `done: 686 events read; took 8.1s,
+4 Graph requests`: how long the run took (with any settling and lock wait), the events its calendar read returned, and
+the Graph requests it made (each calendar page, the setting, a write and its read-back; a retry inside one isn't
+counted, the library logs those), added up over settling's tries. Counts only, never a subject or a message. A run
+outside the `[schedule]` logs its own line instead; `plan`, `show` and `run --dry-run` log nothing.
+
 **Notifications** only for something that needs you (a period to approve soon, your own reply in the way) or a failure
 (the third in a row, or at once for a sign-in). Success is silent. Review items go to the queue named in `[review]`
 (see [background-tools-lib](https://github.com/gareth-jones-zen/background-tools-lib)'s ReviewQueue).
@@ -178,11 +189,11 @@ chosen for a period (the value and the period's first and last days, dropped onc
 
 | Command | What it does |
 |---|---|
-| `plan` | Each period: why, the window, both messages, the days; then what a run would do, and whether a write is possible. Reads only |
-| `show` | Your automatic replies now, and what calendar-out-of-office last wrote |
+| `plan` | Each period: why, the window, both messages, the days; then what a run would do, and whether a write is possible. Reads only, the calendar once |
+| `show` | Your automatic replies now, and what calendar-out-of-office last wrote. Reads only the setting, not the calendar (0.9.0) |
 | `apply <id> [--external-audience none\|contactsOnly\|all] [--yes]` | Schedule one period's reply, to the audience chosen (kept for that period). Without `--yes`, shows it and changes nothing |
 | `audience <id> none\|contactsOnly\|all\|default` | Choose who outside gets a period's reply ahead of time, or go back to the settings. Local only; for a reply already written, says so and prints the `apply` command that would rewrite it |
-| `clear [--yes] [--force]` | Turn off the reply it wrote; `--force` turns off one it didn't |
+| `clear [--yes] [--force]` | Turn off the reply it wrote; `--force` turns off one it didn't. Reads the setting, not the calendar (0.9.0) |
 | `run [--dry-run]` | What the scheduled task does |
 | `autostart on\|off\|restart\|status` | The scheduled task, from `[schedule]` (every 15 minutes, at logon, and a minute after unlocking, by default); `status` says when the settings have changed since it was registered; a change Task Scheduler refuses, or another copy's task, is one line and exit 1 (0.8.2), with "Run `autostart on` again in a minute." where trying again may help |
 | `sign-in` | Sign in, asking for the permissions it needs |

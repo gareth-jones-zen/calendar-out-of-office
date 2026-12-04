@@ -44,6 +44,10 @@ public interface IOffice
 
     /// <summary>A Teams status message until the given time (Presence.ReadWrite), or null to clear it.</summary>
     void StatusMessage(string? text, DateTime? untilUtc);
+
+    /// <summary>Graph requests made so far (each page of the calendar is one; a retry inside one isn't counted, the
+    /// library logs those), for the run's done line (0.9.0).</summary>
+    int Requests { get; }
 }
 
 /// <summary>Your calendar and mailbox settings through Microsoft Graph.
@@ -83,14 +87,31 @@ public sealed class GraphOffice(GraphClient graph, TimeZoneInfo zone) : IOffice
     private string Utc(DateOnly day) =>
         TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(TimeOnly.MinValue), zone).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
 
+    private int requests;
+
+    public int Requests => Volatile.Read(ref requests);
+
+    private void Counted() => Interlocked.Increment(ref requests);
+
+    /// <summary>Every page, following @odata.nextLink as GraphClient.PagesAsync does, each page counted.</summary>
     public IReadOnlyList<CalEvent> Events(DateOnly first, DateOnly last)
     {
-        var url = $"/me/calendarView?startDateTime={Utc(first)}&endDateTime={Utc(last.AddDays(1))}&$select={Select}&$top=250";
-        return graph.PagesAsync(url, CalendarScopes, Headers).ToBlockingEnumerable().OfType<JsonObject>().Select(ReadEvent).ToList();
+        var events = new List<CalEvent>();
+        string? next = $"/me/calendarView?startDateTime={Utc(first)}&endDateTime={Utc(last.AddDays(1))}&$select={Select}&$top=250";
+        while (!string.IsNullOrEmpty(next))
+        {
+            Counted();
+            var page = graph.GetAsync(next, CalendarScopes, Headers).GetAwaiter().GetResult();
+            if (page["value"] is JsonArray items)
+                events.AddRange(items.OfType<JsonObject>().Select(ReadEvent));
+            next = page["@odata.nextLink"] is JsonValue link && link.TryGetValue<string>(out var url) ? url : null;
+        }
+        return events;
     }
 
     public Setting Read()
     {
+        Counted();
         var o = graph.GetAsync("/me/mailboxSettings/automaticRepliesSetting", ReadScopes).GetAwaiter().GetResult();
         return Parse(o);
     }
@@ -110,15 +131,19 @@ public sealed class GraphOffice(GraphClient graph, TimeZoneInfo zone) : IOffice
         // Sent once: an automatic reply answers people, so a write that may have landed is never repeated blind.
         // A 5xx, a timeout or a dropped connection after sending throws GraphDeliveryUnknownException, and
         // Runner.Write reads the setting back to see whether it landed.
+        Counted();
         graph.RequestAsync("/me/mailboxSettings", HttpMethod.Patch, new JsonObject { ["automaticRepliesSetting"] = setting }, WriteScopes,
             policy: GraphRetryPolicy.Write).GetAwaiter().GetResult();
     }
 
     /// <summary>Sent once and read back, as <see cref="Schedule"/>.</summary>
-    public void Disable() =>
+    public void Disable()
+    {
+        Counted();
         graph.RequestAsync("/me/mailboxSettings", HttpMethod.Patch,
             new JsonObject { ["automaticRepliesSetting"] = new JsonObject { ["status"] = "disabled" } }, WriteScopes,
             policy: GraphRetryPolicy.Write).GetAwaiter().GetResult();
+    }
 
     public bool CanWrite()
     {
@@ -148,6 +173,7 @@ public sealed class GraphOffice(GraphClient graph, TimeZoneInfo zone) : IOffice
 
     public void StatusMessage(string? text, DateTime? untilUtc)
     {
+        Counted();
         var me = graph.GetAsync("/me?$select=id", ["User.Read"]).GetAwaiter().GetResult();
         var id = me["id"]?.GetValue<string>() ?? throw new InvalidOperationException("Graph didn't say who you are.");
         var message = new JsonObject { ["message"] = new JsonObject { ["content"] = text ?? "", ["contentType"] = "text" } };
@@ -156,6 +182,7 @@ public sealed class GraphOffice(GraphClient graph, TimeZoneInfo zone) : IOffice
         try
         {
             // Retried as a read: setting the same status message again notifies nobody and leaves the same message.
+            Counted();
             graph.RequestAsync($"/users/{Uri.EscapeDataString(id)}/presence/setStatusMessage", HttpMethod.Post,
                 new JsonObject { ["statusMessage"] = message }, PresenceScopes, policy: GraphRetryPolicy.Read).GetAwaiter().GetResult();
         }

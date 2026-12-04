@@ -75,6 +75,10 @@ public sealed class SettleTests : IDisposable
         Assert.DoesNotContain("run failed:", Log);
         Assert.Empty(w.Notified);
         Assert.Contains(w.Items, i => i["type"]?.ToString() == "proposed");
+        // One done line for the run, its requests added up over the tries: two failed calendar reads, then the
+        // calendar and the setting (0.9.0).
+        Assert.Matches(@"done: 1 event read; took \d+\.\ds, 4 Graph requests", Log);
+        Assert.Single(Log.Split('\n'), l => l.Contains("done:", StringComparison.Ordinal));
     }
 
     [Fact]

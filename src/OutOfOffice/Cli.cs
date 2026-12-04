@@ -160,6 +160,8 @@ public static class Cli
                     return Autostart(config, options.Args[0], host);
             }
             var loaded = config;
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var tally = new Tally();
             int Work()
             {
                 // The lock is taken, and the state read, inside: the lock is free while Settle waits between tries,
@@ -167,16 +169,24 @@ public static class Cli
                 using var held = host.Lock ? Locks.Exclusive("calendar-out-of-office-" + Locks.Key(loaded.Path), 300) : null;
                 var office = host.Office(loaded);
                 var runner = new Runner(loaded, office, host);
-                var state = State.Load(loaded.StateFile);
-                return options.Command switch
+                var before = office.Requests;
+                try
                 {
-                    "plan" => Plan(loaded, runner, office, state, host),
-                    "show" => Show(loaded, runner, office, state, host),
-                    "apply" => runner.Apply(state, options.Args[0], options.Yes, options.Audience),
-                    "audience" => runner.SetAudience(state, options.Args[0], options.Args[1]),
-                    "clear" => runner.Clear(state, options.Yes, options.Force),
-                    _ => RunOnce(loaded, runner, state, host, options.DryRun),
-                };
+                    var state = State.Load(loaded.StateFile);
+                    return options.Command switch
+                    {
+                        "plan" => Plan(loaded, runner, office, state, host),
+                        "show" => Show(loaded, runner, office, state, host),
+                        "apply" => runner.Apply(state, options.Args[0], options.Yes, options.Audience),
+                        "audience" => runner.SetAudience(state, options.Args[0], options.Args[1]),
+                        "clear" => runner.Clear(state, options.Yes, options.Force),
+                        _ => RunOnce(loaded, runner, state, host, options.DryRun),
+                    };
+                }
+                finally
+                {
+                    tally.Add(runner, office.Requests - before);
+                }
             }
             // A run just after a wake or logon that fails on the network or the sign-in is tried again quietly (after
             // 15 s, then every 30 s) until settle_minutes have passed, and only then counted as a failure. A write whose
@@ -185,7 +195,13 @@ public static class Cli
                 ? Settle.Run(Work, Logger.Create(config.LogFile, null, clock: host.Now), host.Settle)
                 : Work();
             if (options.Command == "run" && !options.DryRun)
+            {
+                // A done line for each scheduled run that read the mailbox (0.9.0), so a quiet run's time and load are
+                // in the log, not only in Task Scheduler's history.
+                if (tally.CalendarReads > 0)
+                    Logger.Create(config.LogFile, null, clock: host.Now)(DoneLine(tally, started.Elapsed));
                 ForgetFailure(config);
+            }
             return code;
         }
         catch (Exception error) when (error is UsageException or SignInNeededException)
@@ -203,6 +219,26 @@ public static class Cli
             return 1;
         }
     }
+
+    /// <summary>What a run's tries read, added up across Settle's tries (each has its own office and runner).</summary>
+    internal sealed class Tally
+    {
+        public int CalendarReads;
+        public int Events;
+        public int Requests;
+
+        public void Add(Runner runner, int requests)
+        {
+            CalendarReads += runner.CalendarReads;
+            Events += runner.EventsRead;
+            Requests += requests;
+        }
+    }
+
+    /// <summary>"done: 686 events read; took 8.1s, 4 Graph requests" (0.9.0). Counts only: no subject or message.</summary>
+    internal static string DoneLine(Tally tally, TimeSpan elapsed) =>
+        $"done: {tally.Events} event{(tally.Events == 1 ? "" : "s")} read; "
+        + $"took {elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)}s, {tally.Requests} Graph request{(tally.Requests == 1 ? "" : "s")}";
 
     private static int RunOnce(Config config, Runner runner, JsonObject state, CliHost host, bool dryRun)
     {
@@ -232,7 +268,8 @@ public static class Cli
                 host.Out.WriteLine($"  not written: {why}");
         }
         host.Out.WriteLine("");
-        foreach (var line in runner.Run(state, dryRun: true))
+        // What a run would do, from the same picture: the calendar is read once (0.9.0; it was read twice).
+        foreach (var line in runner.Run(state, dryRun: true, seen: pic))
             host.Out.WriteLine(line);
         host.Out.WriteLine(office.WriteProblem() is { } cant
             ? $"A write would need MailboxSettings.ReadWrite: {cant.Message}."
@@ -252,7 +289,8 @@ public static class Cli
 
     private static int Show(Config config, Runner runner, IOffice office, JsonObject state, CliHost host)
     {
-        var pic = runner.Look(state);
+        // The setting and the state are all show prints, so the calendar isn't read (0.9.0).
+        var pic = runner.Look(state, calendar: false);
         var s = pic.Setting;
         host.Out.WriteLine($"Automatic replies: {s.Status} ({runner.SettingWindow(s)})"
                            + pic.Owner switch { Owner.Ours => ", written by calendar-out-of-office", Owner.Theirs => ", set outside calendar-out-of-office", _ => "" });

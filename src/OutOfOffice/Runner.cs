@@ -9,9 +9,11 @@ namespace OutOfOffice;
 /// <summary>What the mailbox's reply is, as far as calendar-out-of-office is concerned.</summary>
 public enum Owner { Idle, Ours, Theirs }
 
-/// <summary>Everything a run, plan, apply or clear works from: the periods ahead, the setting now, and whose it is.</summary>
+/// <summary>Everything a run, plan, apply or clear works from: the periods ahead, the setting now, and whose it is.
+/// Calendar is false for show's and clear's picture, which read only the setting (0.9.0): its Periods are empty, not
+/// "nothing ahead", so a run never works from it.</summary>
 public sealed record Picture(List<Period> Periods, Setting Setting, Owner Owner, JsonObject? Written, DateTime Now, DateTime NowUtc,
-    IReadOnlyDictionary<string, Audience> Audiences);
+    IReadOnlyDictionary<string, Audience> Audiences, bool Calendar = true);
 
 /// <summary>Who outside gets a period's reply, and where that came from: chosen for the period (`apply
 /// --external-audience`, or `audience` ahead of time), perhaps carried from the id it had before its first day moved;
@@ -111,17 +113,30 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
     private readonly Action<string> log = WinBackground.Logger.Create(config.LogFile, null, clock: host.Now);
     public const string Item = "proposed";
 
+    /// <summary>How many times this runner has read the calendar, and the events those reads returned (for the run's
+    /// done line, 0.9.0).</summary>
+    public int CalendarReads { get; private set; }
+    public int EventsRead { get; private set; }
+
     /// <summary>The periods from five weeks back (one in progress) to days_ahead on, plus max_days to see where the
-    /// last one ends; those already over left out.</summary>
-    public Picture Look(JsonObject state)
+    /// last one ends; those already over left out. Without calendar (show, clear), only the setting is read and whose
+    /// it is worked out, which needs no calendar: the picture has no periods and says so.</summary>
+    public Picture Look(JsonObject state, bool calendar = true)
     {
         var now = host.Now();
         var nowUtc = Planner.Utc(config, now);
-        var today = DateOnly.FromDateTime(now);
-        var first = today.AddDays(-35);
-        var last = today.AddDays(config.DaysAhead + config.MaxDays + 14);
-        var days = Planner.Classify(config, office.Events(first, last), first, last);
-        var periods = Planner.Periods(config, days).Where(p => p.Off > now && p.On <= now.AddDays(config.DaysAhead)).ToList();
+        var periods = new List<Period>();
+        if (calendar)
+        {
+            var today = DateOnly.FromDateTime(now);
+            var first = today.AddDays(-35);
+            var last = today.AddDays(config.DaysAhead + config.MaxDays + 14);
+            var events = office.Events(first, last);
+            CalendarReads++;
+            EventsRead += events.Count;
+            var days = Planner.Classify(config, events, first, last);
+            periods = Planner.Periods(config, days).Where(p => p.Off > now && p.On <= now.AddDays(config.DaysAhead)).ToList();
+        }
         var setting = office.Read();
         var written = state["written"] as JsonObject;
         Owner owner;
@@ -131,7 +146,7 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
             owner = Owner.Ours;
         else
             owner = setting.Idle(nowUtc) ? Owner.Idle : Owner.Theirs;
-        return new Picture(periods, setting, owner, written, now, nowUtc, Audiences(state, periods, written));
+        return new Picture(periods, setting, owner, written, now, nowUtc, Audiences(state, periods, written), calendar);
     }
 
     /// <summary>Each period's audience: chosen for its id; else a choice kept for an id no longer in the calendar whose
@@ -208,9 +223,12 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
     }
 
     /// <summary>One run: settle a lost write, follow what happened to ours, then the next period: proposed (ask) or
-    /// written (act). Returns the lines a dry run prints.</summary>
-    public List<string> Run(JsonObject state, bool dryRun)
+    /// written (act). Returns the lines a dry run prints. A dry run may be given the picture its caller has just read
+    /// (plan, 0.9.0), so the calendar is read once; a real run always reads its own.</summary>
+    public List<string> Run(JsonObject state, bool dryRun, Picture? seen = null)
     {
+        if (seen is not null && (!dryRun || !seen.Calendar))
+            throw new ArgumentException("Only a dry run works from a picture already read, and only one with the calendar in it.", nameof(seen));
         var said = new List<string>();
         if (!config.Enabled)
         {
@@ -228,7 +246,7 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
             said.Add($"Outside the [schedule] ({why}): nothing done.");
             return said;
         }
-        var pic = Look(state);
+        var pic = seen ?? Look(state);
         pic = Settle(state, pic, dryRun, said);
 
         // What happened to the reply we wrote.
@@ -579,7 +597,8 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
     /// <summary>Clear: turn off the reply calendar-out-of-office wrote; another one only with force.</summary>
     public int Clear(JsonObject state, bool yes, bool force)
     {
-        var pic = Look(state);
+        // Whose the reply is comes from the setting and the state alone, so the calendar isn't read (0.9.0).
+        var pic = Look(state, calendar: false);
         if (pic.Owner == Owner.Idle)
         {
             host.Out.WriteLine("Automatic replies are already off (or finished): nothing to do.");
