@@ -75,7 +75,7 @@ public sealed class ConfigTests
     [Fact]
     public void Config_creates_a_template_that_loads()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "ooo-config-" + Guid.NewGuid().ToString("N"));
+        var dir = TestTemp.NewFolder("config");
         try
         {
             var path = Config.CreateDefault(Path.Combine(dir, "config.toml"));
@@ -85,7 +85,7 @@ public sealed class ConfigTests
         }
         finally
         {
-            Directory.Delete(dir, true);
+            TestTemp.Delete(dir);
         }
     }
 }
