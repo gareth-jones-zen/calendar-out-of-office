@@ -165,6 +165,21 @@ the Graph requests it made (each calendar page, the setting, a write and its rea
 counted, the library logs those), added up over settling's tries. Counts only, never a subject or a message. A run
 outside the `[schedule]` logs its own line instead; `plan`, `show` and `run --dry-run` log nothing.
 
+**"took" is the run's time awake (0.9.2).** On 6 Dec 2026 a run frozen by a weekend's sleep logged `took 131746.5s, 4
+Graph requests`: the stopwatch counted the hours asleep. The line is now timed with background-tools-lib's `AwakeClock`,
+and a run the machine slept through says so on the end: `done: 679 events read; took 12.4s, 4 Graph requests, plus 35 h
+31 min asleep`. The number after "took" keeps its place and format, and with no sleep the line is exactly as before. A
+line with "asleep" in it is approximate (up to 15 s of each sleep counts as awake): leave it out of timings.
+
+**A 401 gets one fresh token and one more send (0.9.2, the library's).** A token is checked and then used, and a run
+suspended between the two (a laptop asleep for 35 hours mid-run) woke and sent one hours expired: `run failed: … Graph
+401 … "Invalid token lifetime."`. Now the Graph client drops the held token, asks for a new one silently and sends the
+same request once more, logged as `Graph 401 (InvalidAuthenticationToken: Invalid token lifetime.): token renewed,
+sending again`. Once per call, for any method (a 401 is a refusal before any service sees the request); with no new
+token to be had, or a 401 again, the first 401 fails the run as before. It never opens a browser, and **a write that
+got a 5xx or lost its answer is still never sent again.** The client also refuses an address with a control character
+in it before anything is sent.
+
 **Notifications** only for something that needs you (a period to approve soon, your own reply in the way) or a failure
 (the third in a row, or at once for a sign-in). Success is silent. Review items go to the queue named in `[review]`
 (see [background-tools-lib](https://github.com/gareth-jones-zen/background-tools-lib)'s ReviewQueue).

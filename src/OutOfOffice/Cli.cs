@@ -43,6 +43,9 @@ public sealed class CliHost
     /// <summary>How a run retries just after a wake or logon (background-tools-lib's Settle): the machine's own wakes,
     /// within the task's time limit.</summary>
     public SettleOptions Settle { get; init; } = Cli.RunSettle(Cli.TaskTimeLimit);
+    /// <summary>The run's time awake and asleep so far, for its done line (0.9.2); null: background-tools-lib's AwakeClock,
+    /// started when the run starts. Tests give fixed times.</summary>
+    public Func<(TimeSpan Awake, TimeSpan Asleep)>? RunTime { get; init; }
 }
 
 /// <summary>calendar-out-of-office: your Outlook automatic replies scheduled from your calendar. Exit codes: 0 done; 1 failed;
@@ -148,7 +151,9 @@ public static class Cli
                     return Autostart(config, options.Args[0], host);
             }
             var loaded = config;
-            var started = System.Diagnostics.Stopwatch.StartNew();
+            // Time awake, not a Stopwatch (0.9.2): on 6 Dec 2026 a run frozen by a weekend's sleep logged "took 131746.5s".
+            using var awake = AwakeClock.StartNew();
+            var runTime = host.RunTime ?? (() => (awake.Elapsed, awake.Asleep));
             var tally = new Tally();
             int Work()
             {
@@ -187,7 +192,7 @@ public static class Cli
                 // A done line for each scheduled run that read the mailbox (0.9.0), so a quiet run's time and load are
                 // in the log, not only in Task Scheduler's history.
                 if (tally.CalendarReads > 0)
-                    Logger.Create(config.LogFile, null, clock: host.Now)(DoneLine(tally, started.Elapsed));
+                    Logger.Create(config.LogFile, null, clock: host.Now)(DoneLine(tally, runTime()));
                 ForgetFailure(config);
             }
             return code;
@@ -223,10 +228,12 @@ public static class Cli
         }
     }
 
-    /// <summary>"done: 686 events read; took 8.1s, 4 Graph requests" (0.9.0). Counts only: no subject or message.</summary>
-    internal static string DoneLine(Tally tally, TimeSpan elapsed) =>
+    /// <summary>"done: 686 events read; took 8.1s, 4 Graph requests" (0.9.0). Counts only: no subject or message. The time
+    /// is the run's time awake, with ", plus 35 h 31 min asleep" on the end when the machine slept during it (0.9.2).</summary>
+    internal static string DoneLine(Tally tally, (TimeSpan Awake, TimeSpan Asleep) time) =>
         $"done: {tally.Events} event{(tally.Events == 1 ? "" : "s")} read; "
-        + $"took {elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)}s, {tally.Requests} Graph request{(tally.Requests == 1 ? "" : "s")}";
+        + $"took {time.Awake.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)}s, {tally.Requests} Graph request{(tally.Requests == 1 ? "" : "s")}"
+        + AwakeClock.AsleepNote(time.Asleep);
 
     private static int RunOnce(Config config, Runner runner, JsonObject state, CliHost host, bool dryRun)
     {

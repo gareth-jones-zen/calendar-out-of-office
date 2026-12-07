@@ -236,9 +236,13 @@ internal sealed class World : IDisposable
 
     public string Log => File.Exists(Path.Combine(Dir, "ooo.log")) ? File.ReadAllText(Path.Combine(Dir, "ooo.log")) : "";
 
+    /// <summary>The run's time awake and asleep for its done line; null: the real clock.</summary>
+    public Func<(TimeSpan Awake, TimeSpan Asleep)>? RunTime { get; set; }
+
     public CliHost Host => new()
     {
         Settle = Settle,
+        RunTime = RunTime,
         Out = Out,
         Err = Err,
         Now = () => Now,

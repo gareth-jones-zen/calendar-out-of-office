@@ -137,6 +137,27 @@ public sealed class ReadOnceTests : IDisposable
     }
 
     [Fact]
+    public void The_done_line_is_timed_awake_and_says_when_the_machine_slept_during_the_run()
+    {
+        // 0.9.2: on 6 Dec 2026 a run frozen by a weekend's sleep logged "done: 679 events read; took 131746.5s, 4 Graph requests".
+        ThroughGraph();
+        w.RunTime = () => (TimeSpan.FromSeconds(12.4), new TimeSpan(35, 31, 36));
+        Assert.Equal(0, w.Cli("run"));
+        Assert.EndsWith("done: 3 events read; took 12.4s, 3 Graph requests, plus 35 h 31 min asleep", w.Log.TrimEnd());
+    }
+
+    [Fact]
+    public void The_done_line_is_as_it_was_when_the_machine_did_not_sleep()
+    {
+        ThroughGraph();
+        w.RunTime = () => (TimeSpan.FromSeconds(8.14), TimeSpan.Zero);
+        Assert.Equal(0, w.Cli("run"));
+        Assert.EndsWith("done: 3 events read; took 8.1s, 3 Graph requests", w.Log.TrimEnd());
+        Assert.Equal("done: 1 event read; took 0.5s, 1 Graph request, plus 40 s asleep",
+            OutOfOffice.Cli.DoneLine(new OutOfOffice.Cli.Tally { Events = 1, Requests = 1 }, (TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(40))));
+    }
+
+    [Fact]
     public void The_done_line_counts_a_write_and_its_read_back()
     {
         w.Cli("apply", "leave-2027-03-10", "--yes");
