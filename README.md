@@ -204,21 +204,74 @@ another program has it open for a moment, and a replace that still fails names t
 **The state file** holds fingerprints and times of what was written, which messages were approved, and the audience
 chosen for a period (the value and the period's first and last days, dropped once it's over): never the messages.
 
+## Pause and the outbound guard
+
+Every change to your automatic reply goes through one write door
+([background-tools-lib](https://github.com/gareth-jones-zen/background-tools-lib)'s WriteDoor): **the pause first, then,
+for a reply being scheduled, the outbound guard on its text.** Reading the calendar, planning, proposing and review
+items carry on whatever the door says.
+
+**Who's writing.** A scheduled run's writes are unattended: act mode scheduling a reply, a reply rewritten because its
+period changed, a reply turned off because its period went. `apply <id> --yes` and `clear --yes` are yours, by hand.
+
+**The pause** (`right-hand pause`, which writes the file named by `pause_file`):
+
+| Pause | A run (unattended) | `apply --yes`, `clear --yes` (by hand) |
+|---|---|---|
+| None | Writes as usual | Writes as usual |
+| Soft (the default), over all tools or `calendar-out-of-office` | **Held: nothing written** | Goes, with a line saying so ("...: this goes because you ran it by hand.") |
+| Hard (`--hard`) | Held | **Refused: exit 2, nothing written** ("`right-hand resume` first") |
+| The pause file is there but won't read | Held | Refused, exit 2 (fail closed) |
+
+- **A reply already scheduled stays scheduled**: a pause never undoes a write. A period that changes or goes while
+  paused isn't followed: the run says so and raises a `paused` review item for that period ("Out of office: paused, so
+  the reply for your leave (longer now) wasn't rewritten"), once per pause.
+- **Held writes are counted once** in the door's `pause/held` item ("calendar-out-of-office: 1 automatic reply held
+  while paused"), not once per run: which ones were counted is kept in the state file (`paused_held`), by period id.
+- **When the pause ends, nothing is replayed:** the next run works out what's true then and does that (writes the reply
+  for the period as it is now, or turns off one whose period has gone), and the `paused` item goes once it's written.
+- `plan` and `run --dry-run` say when a run would be held; `apply` without `--yes` shows the pause's line too.
+
+**The outbound guard** (`outbound-guard-kit.toml`, any organisation's layer and your own `outbound-guard.toml`, beside
+the settings file) checks exactly what would be sent, before anything is written:
+
+- **The internal message** (and, with `[teams] status_message`, a conference's Teams status message) as going to your
+  organisation (`org_domains`): need-to-know terms, personnel markers, secrets, drafts, and the personal data set to
+  `all`.
+- **The external message**, when anyone outside gets it (`external_audience` isn't `none`), as going outside: all of
+  that, plus phone numbers, dates of birth and internal host names. With no `org_domains`, both are checked as outside.
+- **Anything found holds the write.** By hand: exit 2, nothing written, each finding shown with its match masked and
+  the flag that sends past it. `--allow-term "<alias>"` (a need-to-know term, by the alias it's shown as) or
+  `--allow <id>` (`personal-data-1`, `secret-1`, `draft`...), each repeatable and only with `--yes`, override that
+  finding for that write; it's then a line in the activity journal (`journal_file`: `what = "override"`, the alias or
+  id, a SHA-256 of what was sent). `apply <id>` without `--yes` shows what the guard would hold.
+- **Unattended, a finding is never overridden:** the write is skipped and an `outbound/held` review item raised (one
+  per message, the same message held again is the same item).
+- **It fails closed:** a tier that won't read, or no kit tier at all, holds every reply (turning one off sends no text,
+  so it isn't held by the guard). `calendar-out-of-office config` writes the kit's tier beside a settings file that has
+  none; in a right-hand folder the kit keeps it.
+- **No term in what it prints:** the messages and conference names in `plan`, `show`, `apply`'s preview, review items,
+  notifications and the log show each need-to-know term as `[alias]`. The state file holds no message text at all.
+
+`calendar-out-of-office capabilities` prints `pause` and `outbound-guard`, for `right-hand pause status`.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `plan` | Each period: why, the window, both messages, the days; then what a run would do, and whether a write is possible. Reads only, the calendar once |
 | `show` | Your automatic replies now, and what calendar-out-of-office last wrote. Reads only the setting, not the calendar (0.9.0) |
-| `apply <id> [--external-audience none\|contactsOnly\|all] [--yes]` | Schedule one period's reply, to the audience chosen (kept for that period). Without `--yes`, shows it and changes nothing |
+| `apply <id> [--external-audience none\|contactsOnly\|all] [--allow-term ALIAS]... [--allow ID]... [--yes]` | Schedule one period's reply, to the audience chosen (kept for that period). Without `--yes`, shows it, with what the pause and the guard would say, and changes nothing. `--allow-term` / `--allow` send past one guard finding, by hand |
 | `audience <id> none\|contactsOnly\|all\|default` | Choose who outside gets a period's reply ahead of time, or go back to the settings. Local only; for a reply already written, says so and prints the `apply` command that would rewrite it |
 | `clear [--yes] [--force]` | Turn off the reply it wrote; `--force` turns off one it didn't. Reads the setting, not the calendar (0.9.0) |
 | `run [--dry-run]` | What the scheduled task does |
 | `autostart on\|off\|restart\|status` | The scheduled task, from `[schedule]` (every 15 minutes, at logon, and a minute after unlocking, by default); `status` says when the settings have changed since it was registered; a change Task Scheduler refuses, or another copy's task, is one line and exit 1 (0.8.2), with "Run `autostart on` again in a minute." where trying again may help |
 | `sign-in` | Sign in, asking for the permissions it needs |
-| `config` | Create the settings file if it's missing, and say where it is |
+| `config` | Create the settings file if it's missing, and say where it is; write the outbound guard's kit tier beside it if there isn't one |
+| `capabilities` | What this version honours: `pause` and `outbound-guard` |
 
-Exit codes: 0 done; 1 failed; 2 settings, arguments or sign-in (including a write without the permission).
+Exit codes: 0 done; 1 failed; 2 settings, arguments or sign-in (including a write without the permission), or a write
+held at the door (paused hard, a pause file that won't read, or an outbound guard finding): nothing written.
 
 ## Settings
 
@@ -241,6 +294,10 @@ max_days = 30                   # weekdays away; longer is refused as implausibl
 notify = true
 settle_minutes = 5              # optional (0.8.0; top level, usually from the base file): how long after a wake or logon a failure is retried quietly; 0 to 60, 0 off
 notify_working_days = 5         # ask mode: a notification when a period to approve starts this soon
+pause_file = "%EA_LOCAL%/pause.json"   # optional, usually from the base: right-hand pause's file; not set: never paused
+org_domains = ["example.com"]   # optional, usually from the base: your organisation's email domains, for the outbound
+                                # guard (the internal message is checked as going to them); not set: both as outside
+journal_file = "%EA_LOCAL%/journal.jsonl"   # optional, usually from the base: an override made by hand is a line in it
 
 [schedule]                      # when the task runs: background-tools-lib's shared keys (its README, "[schedule]")
 every_minutes = 15

@@ -56,7 +56,7 @@ public static class Cli
     public const string TaskName = "calendar-out-of-office run";
     public const string BackgroundExe = "calendar-out-of-office-background.exe";
 
-    private const string Usage = "usage: calendar-out-of-office [-h] [--version] [--config CONFIG] {plan,show,apply,audience,clear,run,autostart,sign-in,config} ...";
+    private const string Usage = "usage: calendar-out-of-office [-h] [--version] [--config CONFIG] {plan,show,apply,audience,clear,run,autostart,sign-in,config,capabilities} ...";
 
     // Explicit "\n" throughout (a raw literal would take the .cs file's line endings).
     public const string Help =
@@ -67,20 +67,22 @@ public static class Cli
         "    calendar-out-of-office plan                 each period away, its window and messages, and what a run would do\n" +
         "    calendar-out-of-office show                 your automatic replies now, and what calendar-out-of-office last wrote\n" +
         "    calendar-out-of-office apply ID [--yes]     schedule one period's reply (without --yes: show it, change nothing);\n" +
-        "                                                --external-audience none|contactsOnly|all: who outside gets one, for this period\n" +
+        "                                                --external-audience none|contactsOnly|all: who outside gets one, for this period;\n" +
+        "                                                --allow-term ALIAS, --allow ID: send past one outbound guard finding (with --yes)\n" +
         "    calendar-out-of-office audience ID VALUE    choose who outside gets a period's reply ahead (none, contactsOnly, all;\n" +
         "                                                default: back to the settings); local only, a written reply changes only by apply\n" +
         "    calendar-out-of-office clear [--yes]        turn off the reply it wrote (--force: whoever wrote it)\n" +
         "    calendar-out-of-office run [--dry-run]      what the scheduled task does: propose, adjust, or (act mode) write\n" +
         "    calendar-out-of-office autostart on         run every few minutes, at logon and after unlocking (off, restart, status)\n" +
         "    calendar-out-of-office sign-in              sign in to Microsoft, asking for the permissions it needs\n" +
-        "    calendar-out-of-office config               create the settings file (if missing) and say where it is\n\n" +
+        "    calendar-out-of-office config               create the settings file (if missing) and say where it is\n" +
+        "    calendar-out-of-office capabilities         what this version honours: pause, outbound-guard\n\n" +
         "options:\n" +
         "  -h, --help       show this help message and exit\n" +
         "  --version        show program's version number and exit\n" +
         "  --config CONFIG  settings file (default %APPDATA%\\calendar-out-of-office\\config.toml)\n";
 
-    private static readonly string[] Commands = ["plan", "show", "apply", "audience", "clear", "run", "autostart", "sign-in", "config"];
+    private static readonly string[] Commands = ["plan", "show", "apply", "audience", "clear", "run", "autostart", "sign-in", "config", "capabilities"];
 
     public static string Version =>
         typeof(Cli).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
@@ -94,6 +96,8 @@ public static class Cli
         public bool Yes;
         public bool Force;
         public string? Audience;
+        public List<string> AllowTerms = [];
+        public List<string> Allow = [];
     }
 
     private sealed class ArgumentsException(string message) : Exception(message);
@@ -135,7 +139,17 @@ public static class Cli
         {
             if (options.Command == "config")
             {
-                host.Out.WriteLine(OutOfOffice.Config.CreateDefault(options.Config ?? host.Env(OutOfOffice.Config.EnvConfig), host.Env));
+                var created = OutOfOffice.Config.CreateDefault(options.Config ?? host.Env(OutOfOffice.Config.EnvConfig), host.Env);
+                host.Out.WriteLine(created);
+                if (OutOfOffice.Config.EnsureGuardKitTier(created) is { } kit)
+                    host.Out.WriteLine($"Wrote the outbound guard's kit tier beside it: {kit}");
+                return 0;
+            }
+            if (options.Command == "capabilities")
+            {
+                // For right-hand's pause status: the tools that honour the pause, and those whose sends run the guard.
+                foreach (var capability in BackgroundTools.WriteDoor.WriteDoor.Capabilities)
+                    host.Out.WriteLine(capability);
                 return 0;
             }
             config = OutOfOffice.Config.Load(options.Config, host.Env, DateOnly.FromDateTime(host.Now()));
@@ -170,7 +184,8 @@ public static class Cli
                     {
                         "plan" => Plan(loaded, runner, office, state, host),
                         "show" => Show(loaded, runner, office, state, host),
-                        "apply" => runner.Apply(state, options.Args[0], options.Yes, options.Audience),
+                        "apply" => runner.Apply(state, options.Args[0], options.Yes, options.Audience,
+                            BackgroundTools.Outbound.Allowances.From(options.AllowTerms, options.Allow)),
                         "audience" => runner.SetAudience(state, options.Args[0], options.Args[1]),
                         "clear" => runner.Clear(state, options.Yes, options.Force),
                         _ => RunOnce(loaded, runner, state, host, options.DryRun),
@@ -241,7 +256,7 @@ public static class Cli
         if (dryRun)
         {
             foreach (var line in said)
-                host.Out.WriteLine(line);
+                host.Out.WriteLine(runner.Safe(line));
             host.Out.WriteLine("(nothing changed)");
         }
         return 0;
@@ -252,20 +267,23 @@ public static class Cli
         var pic = runner.Look(state);
         host.Out.WriteLine($"Mode: {config.Mode.ToString().ToLowerInvariant()}. Automatic replies now: {pic.Setting.Status} ({runner.SettingWindow(pic.Setting)})"
                            + pic.Owner switch { Owner.Ours => ", written by calendar-out-of-office.", Owner.Theirs => ", set outside calendar-out-of-office (left alone).", _ => "." });
+        // A pause holds a run's writes (a command run by hand goes through a soft one): said first.
+        if (runner.PauseNow().Note(Actor.Auto, Gates.Offset(config, host.Now()), config.TimeZone) is { } paused)
+            host.Out.WriteLine(paused + " A run writes nothing while it lasts.");
         if (pic.Periods.Count == 0)
             host.Out.WriteLine($"No leave or conference in the next {config.DaysAhead} days that needs a reply.");
         foreach (var p in pic.Periods)
         {
             host.Out.WriteLine("");
             host.Out.WriteLine(runner.Preview(p, runner.Want(p, pic), runner.AudienceOf(p, pic)));
-            host.Out.WriteLine($"  days      {string.Join(", ", p.Days.Select(d => $"{d.Date:ddd d}: {Short(d.Kind)}" + (d.Kind == Kind.Conference ? $" ({d.Why})" : "")))}");
+            host.Out.WriteLine(runner.Safe($"  days      {string.Join(", ", p.Days.Select(d => $"{d.Date:ddd d}: {Short(d.Kind)}" + (d.Kind == Kind.Conference ? $" ({d.Why})" : "")))}"));
             if (runner.Refused(p, state) is { } why)
                 host.Out.WriteLine($"  not written: {why}");
         }
         host.Out.WriteLine("");
         // What a run would do, from the same picture: the calendar is read once (0.9.0; it was read twice).
         foreach (var line in runner.Run(state, dryRun: true, seen: pic))
-            host.Out.WriteLine(line);
+            host.Out.WriteLine(runner.Safe(line));
         host.Out.WriteLine(office.WriteProblem() is { } cant
             ? $"A write would need MailboxSettings.ReadWrite: {cant.Message}."
             : "Writing is possible (MailboxSettings.ReadWrite is in the sign-in).");
@@ -292,8 +310,8 @@ public static class Cli
         if (s.Status != "disabled" || s.Internal.Length > 0)
         {
             host.Out.WriteLine($"  external to   {s.Audience} ({Audience.Words(s.Audience)})");
-            host.Out.WriteLine($"  internal      {Planner.Plain(s.Internal)}");
-            host.Out.WriteLine($"  external      {Planner.Plain(s.External)}");
+            host.Out.WriteLine($"  internal      {runner.Safe(Planner.Plain(s.Internal))}");
+            host.Out.WriteLine($"  external      {runner.Safe(Planner.Plain(s.External))}");
         }
         if (state["written"] is JsonObject w)
             host.Out.WriteLine($"Last written by calendar-out-of-office: {w["period"]} at {w["at"]} (UTC)"
@@ -475,6 +493,19 @@ public static class Cli
                     break;
                 case ("apply", _) when arg.StartsWith("--external-audience=", StringComparison.Ordinal):
                     options.Audience = AudienceArgument(arg["--external-audience=".Length..], "argument --external-audience", withDefault: false);
+                    break;
+                // An override of one outbound guard finding, for this send only, by hand: the alias a need-to-know term
+                // is shown by, or a finding's id (secret-1, personal-data-2, draft). Never from the settings.
+                case ("apply", "--allow-term" or "--allow"):
+                    if (++i >= argv.Count)
+                        throw new ArgumentsException($"argument {arg}: expected one argument ({(arg == "--allow" ? "a finding's id, such as personal-data-1" : "a need-to-know term's alias")})");
+                    (arg == "--allow" ? options.Allow : options.AllowTerms).Add(argv[i]);
+                    break;
+                case ("apply", _) when arg.StartsWith("--allow-term=", StringComparison.Ordinal):
+                    options.AllowTerms.Add(arg["--allow-term=".Length..]);
+                    break;
+                case ("apply", _) when arg.StartsWith("--allow=", StringComparison.Ordinal):
+                    options.Allow.Add(arg["--allow=".Length..]);
                     break;
                 default:
                     if (arg.StartsWith('-') && arg != "-")

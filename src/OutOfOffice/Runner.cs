@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using BackgroundTools.Outbound;
+using BackgroundTools.WriteDoor;
 using M365Graph;
 using ReviewQueue;
 using WinBackground;
@@ -112,6 +114,74 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
     private static readonly CultureInfo En = CultureInfo.InvariantCulture;
     private readonly Action<string> log = WinBackground.Logger.Create(config.LogFile, null, clock: host.Now);
     public const string Item = "proposed";
+
+    /// <summary>A write held by the pause, raised once per write per pause.</summary>
+    public const string PausedItem = "paused";
+
+    private Gates? gates;
+
+    /// <summary>The write door, opened at the first write or review item (so plan and show, which write nothing, never
+    /// read the guard's tiers or log about them).</summary>
+    private Gates Door => gates ??= Gates.Open(config, host.Now, log);
+
+    private OutboundGuard? redactor;
+    private bool redactorRead;
+
+    /// <summary>Text that could carry a need-to-know term (a message or a conference's name in a preview, a review item,
+    /// a notification or the log), with each one as its alias. The guard's tiers are read once, quietly (plan and show
+    /// log nothing); when they won't read there are no terms to redact, and every reply is held at the door anyway.</summary>
+    public string Safe(string text)
+    {
+        if (!redactorRead)
+        {
+            redactorRead = true;
+            try
+            {
+                redactor = OutboundGuard.LoadFolder(config.Folder, new GuardOptions { OrgDomains = config.OrgDomains });
+            }
+            catch (OutboundGuardException)
+            {
+            }
+        }
+        return redactor?.Redact(text) ?? text;
+    }
+
+    /// <summary>The pause as it stands now, read only (plan and a dry run say what a run would hold).</summary>
+    public PauseGate PauseNow() =>
+        Pause.Read(config.PauseFile).For(Cli.Prog, Gates.Offset(config, host.Now()));
+
+    /// <summary>The Teams status message a period's reply sets with it, or null.</summary>
+    private string? StatusText(Period? p) =>
+        p is { IsLeave: false } && config.TeamsStatusMessage && config.ConferenceAction != ConferenceAction.Reply
+            ? Planner.Fill(config.ConferenceStatus, Planner.Values(config, p)) : null;
+
+    private bool StatusOnly(Period? p) => p is { IsLeave: false } && config.ConferenceAction == ConferenceAction.Status;
+
+    /// <summary>An unattended reply at the door (the pause, then the guard): true to go. In a dry run nothing is asked;
+    /// a line says when a run would be held by the pause.</summary>
+    private bool Unattended(JsonObject state, string id, Reply reply, Period period, string key, string held, bool dryRun, List<string> said) =>
+        Unattended(dryRun ? null : Door.Reply(Actor.Auto, reply, StatusText(period), !StatusOnly(period), key, state), id, reply, held, dryRun, said);
+
+    private bool Unattended(Gate? gate, string id, Reply? reply, string held, bool dryRun, List<string> said)
+    {
+        if (gate is null)
+        {
+            if (PauseNow().Holds(Actor.Auto))
+                said.Add($"  (paused: a run would hold this, and {held})");
+            return true;   // a dry run writes nothing anyway
+        }
+        if (gate.Go)
+            return true;
+        var paused = gate.Reason is HoldReason.Paused or HoldReason.PauseUnreadable;
+        said.Add(paused
+            ? $"{id}: paused, so {held}: nothing is written until the pause ends."
+            : $"{id}: held by the outbound guard, so {held}: nothing is written (the outbound/held review item says what it found).");
+        if (gate.FirstHold)
+            Raise(PausedItem, $"Out of office: paused, so {held}", id, reply,
+                "Nothing to do: the first run after the pause ends works it out again and writes it. "
+                + "To write it now, a command run by hand goes through a soft pause: `calendar-out-of-office apply " + id + " --yes`.");
+        return false;
+    }
 
     /// <summary>How many times this runner has read the calendar, and the events those reads returned (for the run's
     /// done line, 0.9.0).</summary>
@@ -363,6 +433,8 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
         if (period is null)
         {
             said.Add($"{id}: no longer in the calendar, so the reply is turned off.");
+            if (!Unattended(dryRun ? null : Door.Off(Actor.Auto, "off:" + id, state), id, null, "the reply wasn't turned off", dryRun, said))
+                return;
             if (!dryRun)
             {
                 Write(state, pic, id, null, null);
@@ -393,6 +465,8 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
             ? $" It starts on a different day now, so it's {period.Id}; who outside gets a reply ({Audience.Words(audience.Value)}, chosen for {id}) is carried over."
             : "";
         said.Add($"{period.Id}: the period is {how}, so the reply is rewritten: {Window(want)}.{moved}");
+        if (!Unattended(state, period.Id, want, period, "rewrite:" + period.Id, $"the reply for your {period.KindName} ({how} now) wasn't rewritten", dryRun, said))
+            return;
         if (!dryRun)
         {
             Write(state, pic, period.Id, want, period, keepStart: running, chosen: Chosen(period, pic));
@@ -461,6 +535,8 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
                 return;
             }
             said.Add($"{next.Id}: writing (act mode, messages approved): {Window(want)}.");
+            if (!Unattended(state, next.Id, want, next, "schedule:" + next.Id, $"the reply for {Describe(next)} wasn't scheduled", dryRun, said))
+                return;
             if (!dryRun)
             {
                 Write(state, pic, next.Id, want, next, chosen: Chosen(next, pic));
@@ -507,7 +583,7 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
     }
 
     /// <summary>Apply: schedule one period's reply on the user's say-so. Without --yes, shows what it would write.</summary>
-    public int Apply(JsonObject state, string id, bool yes, string? audience = null)
+    public int Apply(JsonObject state, string id, bool yes, string? audience = null, Allowances? allow = null)
     {
         var pic = Look(state);
         var p = Find(pic, id);
@@ -524,6 +600,10 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
         host.Out.WriteLine(Preview(p, want, a));
         if (!yes)
         {
+            // What the door would say, before the owner says yes: the pause, and the guard's findings (masked).
+            var door = Door.Preview(want, StatusText(p), !StatusOnly(p), allow);
+            if (door.Count > 0)
+                host.Out.WriteLine("\n" + string.Join("\n", door));
             host.Out.WriteLine(audience is null
                 ? $"\nNothing written. `calendar-out-of-office apply {p.Id} --yes` schedules it; `--external-audience none|contactsOnly|all` chooses who outside gets one for this period."
                 : $"\nNothing written. `calendar-out-of-office apply {p.Id} --external-audience {audience} --yes` schedules it.");
@@ -531,6 +611,17 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
         }
         if (office.WriteProblem() is { } cant)
             throw new SignInNeededException($"Scheduling a reply needs MailboxSettings.ReadWrite: {cant.Message}", cant);
+        // The write door, by hand: a soft pause lets it go (and says so); a hard one, a pause file that won't read, or a
+        // finding not overridden with --allow-term / --allow holds it: exit 2, nothing written.
+        var gate = Door.Reply(Actor.Hand, want, StatusText(p), !StatusOnly(p), "apply:" + p.Id, state, allow);
+        if (!gate.Go)
+        {
+            foreach (var line in gate.Lines)
+                host.Err.WriteLine(line);
+            return WriteDoor.ExitHeld;
+        }
+        foreach (var line in gate.Lines)
+            host.Out.WriteLine(line);
         // The choice is kept before the write, so a write whose answer is lost (settled by reading back later) is
         // compared with the audience it was written with, never the settings'.
         if (a.Chosen)
@@ -540,7 +631,16 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
             if (current.CarriedFrom is { } from)
                 table.Remove(from);
         }
-        Write(state, pic, p.Id, want, p, keepStart: keep is not null, chosen: a.Chosen ? a.Value : null);
+        try
+        {
+            Write(state, pic, p.Id, want, p, keepStart: keep is not null, chosen: a.Chosen ? a.Value : null);
+        }
+        catch (Exception error) when (error is not SignInNeededException)
+        {
+            gate.Sent();   // it may have reached Microsoft: an override is on the record either way
+            throw;
+        }
+        gate.Sent();
         // Approves the messages (the templates' hash) for act mode; who outside gets them is never part of approving.
         State.Approve(state, Planner.TemplateHash(config, p.IsLeave));
         State.Table(state, "hands_off").Remove(p.Id);
@@ -609,10 +709,22 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
         host.Out.WriteLine($"Would turn off: {pic.Setting.Status}, {SettingWindow(pic.Setting)}.");
         if (!yes)
         {
+            if (PauseNow().Note(Actor.Hand, Gates.Offset(config, host.Now()), config.TimeZone) is { } note)
+                host.Out.WriteLine(note);
             host.Out.WriteLine("Nothing changed. Add --yes to turn it off.");
             return 0;
         }
         var id = pic.Written?["period"]?.GetValue<string>() ?? "by-hand";
+        // Turning off sends no text: the pause only. Soft lets a command run by hand go; hard holds it (exit 2).
+        var gate = Door.Off(Actor.Hand, "clear:" + id, state);
+        if (!gate.Go)
+        {
+            foreach (var line in gate.Lines)
+                host.Err.WriteLine(line);
+            return WriteDoor.ExitHeld;
+        }
+        foreach (var line in gate.Lines)
+            host.Out.WriteLine(line);
         Write(state, pic, id, null, null);
         if (pic.Owner == Owner.Ours)
             State.Table(state, "hands_off")[id] = State.Stamp(pic.NowUtc);
@@ -697,6 +809,7 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
                 state["written"] = record;
             }
             log(reply is null ? $"turned off the reply ({id})" : $"scheduled {id}: {Window(reply)}");
+            DonePaused(id);
         }
         else if (failure is not null && now == previous)
         {
@@ -722,7 +835,7 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
         {
             var text = Planner.Fill(config.ConferenceStatus, Planner.Values(config, period));
             office.StatusMessage(text, reply.EndUtc);
-            log($"Teams status message for {id}: \"{text}\"");
+            log($"Teams status message for {id}: \"{Safe(text)}\"");
         }
     }
 
@@ -736,12 +849,12 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
             .Select(i => i["id"]!.ToString()).ToList();
         if (old.Count > 0)
             queue.Done(old);
-        var fields = new JsonObject { ["title"] = title, ["period"] = period, ["todo"] = todo };
+        var fields = new JsonObject { ["title"] = Safe(title), ["period"] = period, ["todo"] = Safe(todo) };
         if (reply is not null)
         {
             fields["window"] = Window(reply);
-            fields["internal"] = Planner.Plain(reply.Internal);
-            fields["external"] = Planner.Plain(reply.External);
+            fields["internal"] = Safe(Planner.Plain(reply.Internal));
+            fields["external"] = Safe(Planner.Plain(reply.External));
             fields["audience"] = reply.Audience;
             if (audience is not null)
                 fields["outside"] = audience.Describe();
@@ -763,6 +876,18 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
             queue.Done(ids);
     }
 
+    /// <summary>A write held while paused has now been made: its "paused" item goes.</summary>
+    private void DonePaused(string period)
+    {
+        if (config.Review is not { } review)
+            return;
+        var queue = review.Open(host.Now);
+        var ids = queue.Items(review.Source).Where(i => i["period"]?.ToString() == period && i["type"]?.ToString() == PausedItem)
+            .Select(i => i["id"]!.ToString()).ToList();
+        if (ids.Count > 0)
+            queue.Done(ids);
+    }
+
     private void NotifyOnce(JsonObject state, string key, string title, IEnumerable<string> lines)
     {
         var notified = State.Table(state, "notified");
@@ -770,7 +895,7 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
             return;
         notified[key] = State.Stamp(host.Now());
         if (config.Notify)
-            host.Notify(title, lines);
+            host.Notify(Safe(title), lines.Select(Safe));
     }
 
     public string Window(Reply r) =>
@@ -790,10 +915,10 @@ public sealed class Runner(Config config, IOffice office, CliHost host)
             ? $"leave from {Planner.Date(config, p.First)}, back {Planner.Date(config, p.ReturnDay)}"
             : $"{p.Event ?? "a conference"}, {Planner.Date(config, p.First)}" + (p.Last != p.First ? $" to {Planner.Date(config, p.Last)}" : "");
 
-    public string Preview(Period p, Reply want, Audience audience) =>
+    public string Preview(Period p, Reply want, Audience audience) => Safe(
         $"{p.Id}: {Describe(p)} ({p.WeekdaysAway:0.#} weekday(s) away)\n"
         + $"  window    {Window(want)}\n"
         + $"  outside   {audience.Describe()}\n"
         + $"  internal  {Planner.Plain(want.Internal)}\n"
-        + $"  external  {(want.Audience == "none" ? "not sent (no one outside gets a reply)" : Planner.Plain(want.External))}";
+        + $"  external  {(want.Audience == "none" ? "not sent (no one outside gets a reply)" : Planner.Plain(want.External))}");
 }

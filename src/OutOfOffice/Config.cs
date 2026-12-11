@@ -76,6 +76,7 @@ public sealed class Config
         "login_hint", "tenant", "msal_cache", "log_file", "state_file", "time_zone", "enabled", "mode", "days_ahead", "calendar_months_ahead",
         "act_days_before", "working_days", "date_format", "max_days", "every_minutes", "after_unlock_minutes", "notify",
         "notify_working_days", "window", "leave", "bank_holiday", "conference", "placeholders", "teams", "review", "schedule", Settling.SettingName,
+        "journal_file", Pause.SettingName, BackgroundTools.Outbound.OutboundGuard.OrgDomainsSetting,
     ];
 
     /// <summary>The task's schedule when the settings don't give one: every 15 minutes, at logon and a minute after each unlock.</summary>
@@ -138,6 +139,22 @@ public sealed class Config
     public string ConferenceStatus { get; init; } = "At {event} until {last_day}";
 
     public ReviewSettings? Review { get; init; }
+
+    /// <summary>The shared activity journal (<c>journal_file</c>, usually from the base): a send made by hand with an
+    /// outbound guard override is a line in it. Null: not journalled.</summary>
+    public string? JournalFile { get; init; }
+
+    /// <summary>The pause file (<c>pause_file</c>, usually from the base: <c>right-hand pause</c> writes it). Null: never
+    /// paused.</summary>
+    public string? PauseFile { get; init; }
+
+    /// <summary>The organisation's email domains (<c>org_domains</c>, usually from the base), for the outbound guard: the
+    /// internal message is checked as going to them, the external one as going outside.</summary>
+    public IReadOnlyList<string> OrgDomains { get; init; } = [];
+
+    /// <summary>The settings file's folder: the outbound guard's tiers (<c>outbound-guard-kit.toml</c> and the rest) are
+    /// read from it.</summary>
+    public string Folder => System.IO.Path.GetDirectoryName(Path)!;
 
     public static string? Environment(string name) =>
         string.IsNullOrEmpty(name) || name.Contains('\0') ? null : System.Environment.GetEnvironmentVariable(name);
@@ -438,6 +455,10 @@ public sealed class Config
             TeamsStatusMessage = Flag(teams, "status_message", "teams.status_message", false),
             ConferenceStatus = statusTemplate,
             Review = review,
+            JournalFile = Text(raw, "journal_file", "journal_file") is { } journal ? PathSetting(journal) : null,
+            PauseFile = Text(raw, Pause.SettingName, Pause.SettingName) is { } pause ? PathSetting(pause) : null,
+            OrgDomains = (Strings(raw, BackgroundTools.Outbound.OutboundGuard.OrgDomainsSetting, BackgroundTools.Outbound.OutboundGuard.OrgDomainsSetting) ?? [])
+                .Select(d => d.Trim().TrimStart('@')).Where(d => d.Length > 0).ToList(),
         };
     }
 
@@ -450,5 +471,17 @@ public sealed class Config
             File.WriteAllText(full, Template.Replace("\n", "\r\n"), new System.Text.UTF8Encoding(false));
         }
         return full;
+    }
+
+    /// <summary>The outbound guard's kit tier beside the settings, written if there isn't one (its path, or null when
+    /// it was there): without it every reply is held, as the guard fails closed. In a right-hand folder the kit writes
+    /// and replaces it; this is for a settings file of its own.</summary>
+    public static string? EnsureGuardKitTier(string settingsPath)
+    {
+        var kit = BackgroundTools.Outbound.GuardTiers.Find(System.IO.Path.GetDirectoryName(PyPath.Resolve(settingsPath))!)[0].Path;
+        if (File.Exists(kit))
+            return null;
+        File.WriteAllText(kit, BackgroundTools.Outbound.OutboundGuard.KitTierText, new System.Text.UTF8Encoding(false));
+        return kit;
     }
 }

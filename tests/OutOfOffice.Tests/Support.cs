@@ -221,6 +221,8 @@ internal sealed class World : IDisposable
     public World(string? extra = null, string settings = Base)
     {
         File.WriteAllText(Path.Combine(Dir, "config.toml"), settings + "\n" + (extra ?? ""));
+        // The outbound guard's kit tier, as the kit writes it beside the settings (without it every reply is held).
+        File.WriteAllText(Path.Combine(Dir, "outbound-guard-kit.toml"), BackgroundTools.Outbound.OutboundGuard.KitTierText);
     }
 
     public string ConfigPath => Path.Combine(Dir, "config.toml");
